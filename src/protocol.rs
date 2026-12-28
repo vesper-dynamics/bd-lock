@@ -12,6 +12,8 @@ pub(crate) struct Probe {
     pub(crate) locked: bool,
     pub(crate) error: Option<String>,
     manager: Option<manager::ExtSessionLockManagerV1>,
+    sensitive_global: bool,
+    fixture_output: bool,
     compositor: Option<wl_compositor::WlCompositor>,
     shm: Option<wl_shm::WlShm>,
     output: Option<wl_output::WlOutput>,
@@ -25,6 +27,11 @@ impl Probe {
         &mut self,
         qh: &QueueHandle<Self>,
     ) -> Result<(), Box<dyn std::error::Error>> {
+        if self.sensitive_global || !self.fixture_output {
+            return Err(
+                "Refused: not the restricted Baby Dragon protocol-test registry/output".into(),
+            );
+        }
         let manager = self
             .manager
             .as_ref()
@@ -79,6 +86,10 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Probe {
                     state.compositor = Some(registry.bind(name, version.min(4), qh, ()))
                 }
                 "wl_shm" => state.shm = Some(registry.bind(name, 1, qh, ())),
+                "wl_data_device_manager"
+                | "zwp_primary_selection_device_manager_v1"
+                | "ext_foreign_toplevel_list_v1"
+                | "zwlr_screencopy_manager_v1" => state.sensitive_global = true,
                 "wl_output" if state.output.is_none() => {
                     state.output = Some(registry.bind(name, 1, qh, ()))
                 }
@@ -91,7 +102,20 @@ delegate_noop!(Probe:ignore manager::ExtSessionLockManagerV1);
 delegate_noop!(Probe:ignore wl_compositor::WlCompositor);
 delegate_noop!(Probe:ignore wl_shm::WlShm);
 delegate_noop!(Probe:ignore wl_shm_pool::WlShmPool);
-delegate_noop!(Probe:ignore wl_output::WlOutput);
+impl Dispatch<wl_output::WlOutput, ()> for Probe {
+    fn event(
+        state: &mut Self,
+        _: &wl_output::WlOutput,
+        event: wl_output::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_output::Event::Geometry { make, model, .. } = event {
+            state.fixture_output = make == "Baby Dragon" && model == "Nested display";
+        }
+    }
+}
 delegate_noop!(Probe:ignore wl_surface::WlSurface);
 delegate_noop!(Probe:ignore wl_buffer::WlBuffer);
 impl Dispatch<lock::ExtSessionLockV1, ()> for Probe {

@@ -15,6 +15,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if args.first().is_none_or(|arg| arg != "--protocol-probe")
         || !matches!(args.len(), 1 | 3)
         || std::env::var("WAYLAND_SOCKET").as_deref() != Ok("0")
+        || std::env::var("BD_LOCK_PROTOCOL_FIXTURE").as_deref() != Ok("private-socket-pair")
         || std::env::var_os("WAYLAND_DISPLAY").is_some()
         || std::env::var_os("DISPLAY").is_some()
     {
@@ -39,6 +40,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let handle = queue.handle();
     let mut state = protocol::Probe::default();
     let _registry = conn.display().get_registry(&handle, ());
+    queue.roundtrip(&mut state)?;
     queue.roundtrip(&mut state)?;
     state.request_lock(&handle)?;
     // Roundtrips drive events during a timed fixture without relying on a
