@@ -1,0 +1,41 @@
+#!/bin/bash
+# Compile a test-only PAM client and authenticate synthetic credentials against
+# a private pam_unix stack. Never consult the host's passwd, shadow or PAM files.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+root="$PWD"
+mkdir -p "$root/target"
+scratch=$(mktemp -d "$root/target/pam-fixture.XXXXXX")
+trap 'rm -rf -- "$scratch"' EXIT
+cc -std=c17 -Wall -Wextra -Werror -O2 fixtures/pam_fixture.c -lpam -o "$scratch/client"
+if "$scratch/client" correct >"$scratch/refusal" 2>&1; then
+    echo "FAIL: helper accepted nonfixture environment" >&2
+    exit 1
+fi
+grep -q 'isolated synthetic PAM fixture required' "$scratch/refusal"
+# Mounts are only inside a fresh non-initial user/mount/net/PID namespace.
+# The binary repeats the namespace/tmpfs/marker guard before any PAM call.
+unshare --user --map-root-user --mount --net --pid --fork --mount-proc --propagation private \
+    bash -c '
+      set -euo pipefail
+      read -r inside outside count < /proc/self/uid_map
+      test "$inside" = 0 && test "$outside" != 0 && test "$count" = 1
+      for directory in /etc /tmp /run /var/log; do
+          mount -t tmpfs -o mode=755,size=16M tmpfs "$directory"
+          test "$(stat -f -c %T "$directory")" = tmpfs
+      done
+      chmod 1777 /tmp
+      umask 077
+      mkdir /etc/bd-lock-fixture-pam
+      printf "BD_LOCK_SYNTHETIC_ONLY\n" > /etc/bd-lock-fixture-only
+      printf "passwd: files\ngroup: files\nshadow: files\n" >/etc/nsswitch.conf
+      printf "root:x:0:0:synthetic root:/tmp:/bin/false\nbd-fixture:x:1000:1000:synthetic identity:/tmp:/bin/false\n" >/etc/passwd
+      printf "root:x:0:\nbd-fixture:x:1000:\n" >/etc/group
+      hash=$(printf "%s\n" BD-fixture-only-password-2026 | /usr/bin/openssl passwd -6 -salt BDfixtureOnly -stdin)
+      printf "root:!:20000:0:99999:7:::\nbd-fixture:%s:20000:0:99999:7:::\n" "$hash" >/etc/shadow
+      chmod 644 /etc/passwd /etc/group /etc/nsswitch.conf
+      printf "auth required /usr/lib/security/pam_unix.so nodelay\naccount required /usr/lib/security/pam_unix.so\n" >/etc/bd-lock-fixture-pam/bd-lock-fixture
+      for outcome in correct wrong cancel unknown; do
+          env -i PATH=/usr/bin:/bin HOME=/tmp LC_ALL=C "$1" "$outcome"
+      done
+    ' bash "$scratch/client"
